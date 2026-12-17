@@ -47,7 +47,7 @@ from sstrc7._format import (  # noqa: E402
 )
 from sstrc7._progress import human_bytes  # noqa: E402
 
-DEFAULT_REPO = "ssc-ai/sstrc7"
+DEFAULT_REPO = "sdakit/sstrc7"
 #: GitHub rejects the 1001st asset on a release with a 422 "file_count" error,
 #: so the 1801 catalog files are spread over more than one release.
 ASSETS_PER_RELEASE = 1000
