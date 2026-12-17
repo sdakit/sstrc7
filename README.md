@@ -116,15 +116,15 @@ stars.at_wavelength(650.0)    # interpolate each star's SED across its own bands
 
 The SSTRC7 cuts out at G = 18 and is 97.1% complete.
 
-![SSTRC7 completeness against Gaia](https://raw.githubusercontent.com/ssc-ai/sstrc7/main/docs/depth-completeness.png)
+![SSTRC7 completeness against Gaia](https://raw.githubusercontent.com/sdakit/sstrc7/main/docs/depth-completeness.png)
 
 Comparison to a deeper Gaia cut:
 
-![Magnitude distribution](https://raw.githubusercontent.com/ssc-ai/sstrc7/main/docs/depth-magnitude-distribution.png)
+![Magnitude distribution](https://raw.githubusercontent.com/sdakit/sstrc7/main/docs/depth-magnitude-distribution.png)
 
 Completeness holds up in crowded fields: the galactic plane loses under two points against the poles.
 
-![Completeness by galactic latitude](https://raw.githubusercontent.com/ssc-ai/sstrc7/main/docs/depth-by-latitude.png)
+![Completeness by galactic latitude](https://raw.githubusercontent.com/sdakit/sstrc7/main/docs/depth-by-latitude.png)
 
 Cross-matching the two catalogs position by position shows the stored values are Gaia's, carried through faithfully:
 
@@ -294,7 +294,7 @@ records = np.fromfile("/data/sstrc7/s0900.cat", dtype=sstrc7.RECORD_DTYPE)
 
 ## How the release is distributed
 
-The data is published as [GitHub release assets](https://github.com/ssc-ai/sstrc7/releases), one asset per zone file plus the index — 1801 assets rather than a handful of multi-gigabyte archives. That means a failed transfer costs one ~4 MB file instead of the whole download, and `--dec-range` can fetch just the sky you care about.
+The data is published as [GitHub release assets](https://github.com/sdakit/sstrc7/releases), one asset per zone file plus the index — 1801 assets rather than a handful of multi-gigabyte archives. That means a failed transfer costs one ~4 MB file instead of the whole download, and `--dec-range` can fetch just the sky you care about.
 
 GitHub allows at most 1000 assets on a release, so the files are spread across two, split by declination zone: `v1.0.0-zones-0000-0899` (which also carries the index) and `v1.0.0-zones-0900-1799`. The manifest records which release holds each file, so this is invisible to `get()`.
 
@@ -313,7 +313,7 @@ SSTRC7 is a merged reference catalog: every star comes from Gaia, selected to G 
 ## Development
 
 ```bash
-git clone https://github.com/ssc-ai/sstrc7
+git clone https://github.com/sdakit/sstrc7
 cd sstrc7
 pip install -e ".[dev]"
 pytest
