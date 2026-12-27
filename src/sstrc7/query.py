@@ -290,15 +290,22 @@ class Catalog:
         if radians:
             ra, dec, radius = np.degrees(ra), np.degrees(dec), np.degrees(radius)
 
-        dec_min = dec - radius
-        dec_max = dec + radius
+        # The box only has to hold the cone, since its stars are cut to the true
+        # radius below. An arcsecond to spare on each side keeps rounding from
+        # dropping a star that sits on the edge.
+        spare = 1.0 / 3600.0
+        dec_min = dec - radius - spare
+        dec_max = dec + radius + spare
 
         if dec_min <= -90.0 or dec_max >= 90.0:
             ra_min, ra_max = 0.0, 360.0
         else:
-            # Widen in RA by 1/cos(dec) at whichever bound is closer to a pole.
-            worst = max(abs(dec_min), abs(dec_max))
-            half_width = min(np.degrees(np.arcsin(np.sin(np.radians(radius)) / np.cos(np.radians(worst)))), 180.0)
+            # Half the RA the cone spans, from the right-angled triangle of the
+            # pole, the centre and the point where a meridian touches the cone.
+            # It takes the declination of the centre. That of the edge nearer the
+            # pole gives a ratio above 1 when the centre is within two radii.
+            ratio = np.sin(np.radians(radius)) / np.cos(np.radians(dec))
+            half_width = np.degrees(np.arcsin(ratio)) + spare
             ra_min, ra_max = ra - half_width, ra + half_width
 
         field = self.query_box(

@@ -109,6 +109,112 @@ def test_query_cone_matches_brute_force(synthetic_catalog, ra, dec, radius):
     assert sorted_bytes(got.records) == sorted_bytes(want)
 
 
+# --- Cones near a pole -------------------------------------------------------
+
+ARCSEC = 1.0 / 3600.0
+
+#: Cones as (ra, dec, radius) near the north pole; the tests mirror them south.
+POLAR_CONES = {
+    "two radii short of the pole": (45.0, 87.6, 1.2),
+    "between one and two radii short": (45.0, 88.2, 1.2),
+    "3 arcsec short of the pole": (200.0, 88.8 - 3 * ARCSEC, 1.2),
+    "touching the pole": (123.0, 88.8, 1.2),
+    "3 arcsec past the pole": (200.0, 88.8 + 3 * ARCSEC, 1.2),
+    "holding the pole": (30.0, 89.3, 1.2),
+    "centred on the pole": (0.0, 90.0, 1.2),
+    "across 0h": (0.5, 88.2, 1.2),
+    "across 0h, holding the pole": (359.5, 89.3, 1.2),
+    "narrow": (300.0, 89.6, 0.25),
+    "wide, across 0h": (10.0, 80.0, 8.0),
+}
+
+
+def ring(ra, dec, radius, n=360):
+    """Points evenly round a circle on the sky, as right ascensions and declinations."""
+    a, d, r = np.radians([ra, dec, radius])
+    centre = np.array([np.cos(d) * np.cos(a), np.cos(d) * np.sin(a), np.sin(d)])
+    east = np.array([-np.sin(a), np.cos(a), 0.0])
+    north = np.cross(centre, east)
+    t = np.linspace(0.0, 2.0 * np.pi, n, endpoint=False)[:, None]
+    x, y, z = (np.cos(r) * centre + np.sin(r) * (np.cos(t) * north + np.sin(t) * east)).T
+    return np.degrees(np.arctan2(y, x)) % 360.0, np.degrees(np.arctan2(z, np.hypot(x, y)))
+
+
+@pytest.fixture(scope="module")
+def polar_sky(tmp_path_factory):
+    """Both polar caps, as a catalog and every record in it.
+
+    The stars are spread evenly in distance from the pole rather than over the
+    sphere, so that the narrowest cones hold some too. Two rings, 2 arcsec
+    inside and outside the edge of each of POLAR_CONES, show up a box that is
+    drawn a little too tight.
+    """
+    rng = np.random.default_rng(88)
+    n = 60_000
+    ra = [rng.uniform(0.0, 360.0, n)]
+    dec = [(90.0 - rng.uniform(0.0, 20.0, n)) * rng.choice([-1.0, 1.0], n)]
+    for centre_ra, centre_dec, radius in POLAR_CONES.values():
+        for pole in (1, -1):
+            for hair in (-2 * ARCSEC, 2 * ARCSEC):
+                ring_ra, ring_dec = ring(centre_ra, pole * centre_dec, radius + hair)
+                ra.append(ring_ra)
+                dec.append(ring_dec)
+
+    records = make_records(np.concatenate(ra), np.concatenate(dec), seed=9)
+    records["ra"] %= int(360 * MAS_PER_DEG)  # rounding can lift one to 360 itself
+    directory = write_catalog(tmp_path_factory.mktemp("poles") / "catalog", records)
+    return Catalog(directory), records
+
+
+def separation(ra, dec, records):
+    """Angular distance of every record from a point, in degrees (haversine)."""
+    d_ra = np.radians(records["ra"] / MAS_PER_DEG - ra)
+    dec_r, c_dec = np.radians(records["dec"] / MAS_PER_DEG), np.radians(dec)
+    h = np.sin((dec_r - c_dec) / 2) ** 2 + np.cos(dec_r) * np.cos(c_dec) * np.sin(d_ra / 2) ** 2
+    return np.degrees(2.0 * np.arcsin(np.sqrt(np.clip(h, 0.0, 1.0))))
+
+
+def assert_cone_matches_separation(sky, ra, dec, radius):
+    catalog, records = sky
+    want = records[separation(ra, dec, records) <= radius]
+    assert len(want) > 0, "an empty cone would prove nothing"
+    got = catalog.query_cone(ra, dec, radius)
+    assert sorted_bytes(got.records) == sorted_bytes(want), f"cone at {ra}, {dec}, radius {radius}"
+
+
+@pytest.mark.parametrize("pole", [1, -1], ids=["north", "south"])
+@pytest.mark.parametrize("cone", POLAR_CONES.values(), ids=POLAR_CONES)
+def test_query_cone_near_a_pole(polar_sky, cone, pole):
+    """Regression: a cone between one and two radii short of a pole raised.
+
+    Its half width in RA was taken at the edge nearer the pole instead of at its
+    centre, which put the arcsine's argument above 1.
+    """
+    ra, dec, radius = cone
+    assert_cone_matches_separation(polar_sky, ra, pole * dec, radius)
+
+
+@pytest.mark.parametrize("pole", [1, -1], ids=["north", "south"])
+@pytest.mark.parametrize("radius", [0.25, 1.2, 3.0, 8.0])
+def test_query_cone_from_80_degrees_to_the_pole(polar_sky, radius, pole):
+    for i, dec in enumerate(np.linspace(80.0, 90.0, 51)):
+        ra = 0.0 if i % 2 else (47.0 * i) % 360.0  # every other one across 0h
+        assert_cone_matches_separation(polar_sky, ra, pole * dec, radius)
+
+
+def test_query_cone_keeps_a_star_on_its_edge(tmp_path):
+    """The box searched must not drop a star that the radius itself lets in.
+
+    Seen from (0, 0), a star on the equator is at exactly its own right
+    ascension, so the cut compares two equal numbers and always keeps it.
+    """
+    radii = np.arange(1, 101) / 10.0
+    directory = write_catalog(tmp_path / "edge", make_records(radii, np.zeros(radii.size)))
+    catalog = Catalog(directory)
+    for n_inside, radius in enumerate(radii, start=1):
+        assert len(catalog.query_cone(0.0, 0.0, radius)) == n_inside, f"radius {radius}"
+
+
 def test_star_field_columns(synthetic_catalog):
     catalog = Catalog(synthetic_catalog)
     field = catalog.query_box(0.0, 360.0, -10.0, 10.0)
