@@ -458,20 +458,47 @@ def _field_bounds(
         centre[:, 1] -= height / 2.0
 
     world = w.wcs_pix2world(pixels, 1)
+    dec_min, dec_max = _outline_dec_range(world[:, 0], world[:, 1])
 
-    dec_min = float(np.min(world[:, 1]))
-    dec_max = float(np.max(world[:, 1]))
-
+    # Look for a pole between the outline's own first and last pixels. They are
+    # not 0 and the sensor's size: with the boresight at the centre the pixels
+    # start at minus half the sensor, and the padding counts too. A pole on the
+    # far side of the sky projects to NaN, which no comparison lets in.
+    first, last = pixels.min(axis=0), pixels.max(axis=0)
     north = w.wcs_world2pix([[0, 89.99999]], 1)[0]
     south = w.wcs_world2pix([[0, -89.99999]], 1)[0]
 
-    if not np.any(np.isnan(north)) and 0 < north[0] < width and 0 < north[1] < height:
+    if np.all((first < north) & (north < last)):
         return [0.0, dec_min], [360.0, 90.0], w
-    if not np.any(np.isnan(south)) and 0 < south[0] < width and 0 < south[1] < height:
+    if np.all((first < south) & (south < last)):
         return [0.0, -90.0], [360.0, dec_max], w
 
     ra_min, ra_max = _enclosing_ra_arc(world[:, 0])
     return [ra_min, dec_min], [ra_max, dec_max], w
+
+
+def _outline_dec_range(ra_deg: np.ndarray, dec_deg: np.ndarray) -> tuple[float, float]:
+    """Lowest and highest declination on a field's outline, from points in order round it.
+
+    The least and greatest of the points themselves are not enough. The edges
+    are great circles, and one that passes near a pole comes closest to it
+    somewhere along the way, not at either end.
+    """
+    start = _unit_vector(ra_deg, dec_deg)
+    end = np.roll(start, -1, axis=0)
+    axis = np.cross(start, end)
+
+    # The whole great circle reaches this far north and south. The piece from
+    # start to end gets there if it sets off climbing and arrives descending,
+    # or the other way round.
+    reach = np.degrees(np.arctan2(np.hypot(axis[:, 0], axis[:, 1]), np.abs(axis[:, 2])))
+    setting_off = np.cross(axis, start)[:, 2]
+    arriving = np.cross(axis, end)[:, 2]
+    northmost = reach[(setting_off > 0) & (arriving < 0)]
+    southmost = -reach[(setting_off < 0) & (arriving > 0)]
+
+    dec = np.concatenate([dec_deg, northmost, southmost])
+    return float(dec.min()), float(dec.max())
 
 
 def _enclosing_ra_arc(ra_deg: np.ndarray) -> tuple[float, float]:

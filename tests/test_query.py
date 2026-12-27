@@ -345,6 +345,136 @@ def test_query_by_los_keeps_stars_on_both_sides_of_ra_zero(tmp_path):
     assert len(rows) == len(ras)
 
 
+# --- Fields near a pole ------------------------------------------------------
+
+#: Where a pole lies, in half widths and half heights from the boresight.
+POLE_PLACES = {
+    "at the boresight": (0.0, 0.0),
+    "upper right": (0.5, 0.5),
+    "upper left": (-0.5, 0.5),
+    "lower left": (-0.5, -0.5),
+    "lower right": (0.5, -0.5),
+    "on an edge": (1.0, 0.5),
+    "on a corner": (-1.0, 1.0),
+    "just outside the right edge": (1.01, 0.5),
+    "just outside the upper edge": (-0.5, 1.01),
+    "just outside the left edge": (-1.01, -0.5),
+    "just outside the lower edge": (0.5, -1.01),
+    "just outside a corner": (1.05, -1.05),
+    "half a field outside": (-2.0, 0.6),
+}
+
+
+def aim_beside_pole(pole, x, y):
+    """Declination and rotation that put a pole x, y from the boresight.
+
+    x and y are degrees on the focal plane, along the columns and the rows.
+    """
+    away = np.degrees(np.arctan(np.radians(np.hypot(x, y))))
+    rot = np.degrees(np.arctan2(pole * x, pole * y))
+    return pole * (90.0 - away), rot
+
+
+def assert_los_returns_the_field(sky, height, width, y_fov, x_fov, ra, dec, rot, pad_mult, origin):
+    """Every star of the catalog that the projection puts on the padded field must come back.
+
+    A pixel is left off each side. The box is worked out in pixels that count
+    from 1 and the stars are placed in pixels that count from 0, so at two of
+    the edges it stops a pixel short, wherever on the sky the field is.
+    """
+    from sstrc7.query import _build_wcs
+
+    catalog, records = sky
+    rows, cols, _ = catalog.query_by_los(
+        height, width, y_fov, x_fov, ra, dec, rot, pad_mult=pad_mult, origin=origin
+    )
+    wcs = _build_wcs(y_fov / height, x_fov / width, ra, dec, rot)
+    all_cols, all_rows = wcs.wcs_world2pix(
+        records["ra"] / MAS_PER_DEG, records["dec"] / MAS_PER_DEG, 0
+    )
+    if origin == "center":
+        all_rows, all_cols = all_rows + height / 2, all_cols + width / 2
+
+    def on_field(rows, cols):
+        pad_y, pad_x = height * pad_mult - 1, width * pad_mult - 1
+        on = (rows >= -pad_y) & (rows <= height + pad_y)
+        on &= (cols >= -pad_x) & (cols <= width + pad_x)
+        rows, cols = rows[on], cols[on]
+        return np.stack([rows, cols])[:, np.lexsort([cols, rows])]
+
+    got, want = on_field(rows, cols), on_field(all_rows, all_cols)
+    assert want.shape[1] > 100, "a field without stars would prove nothing"
+    assert got.shape == want.shape, f"{want.shape[1] - got.shape[1]} of {want.shape[1]} stars lost"
+    np.testing.assert_allclose(got, want, atol=1e-6)
+
+
+@pytest.mark.parametrize("pole", [1, -1], ids=["north", "south"])
+@pytest.mark.parametrize("place", POLE_PLACES.values(), ids=POLE_PLACES)
+def test_query_by_los_near_a_pole(polar_sky, place, pole):
+    """Regression: a pole in or beside the field cost it stars, without an error.
+
+    With the boresight at the centre a pole was noticed in one quarter of the
+    field only. Beside the field, the box ended at the edge's own corners and
+    middle, although the edge comes closer to the pole somewhere between them.
+    """
+    x_fov, y_fov = 3.0, 2.0
+    dec, rot = aim_beside_pole(pole, place[0] * x_fov / 2, place[1] * y_fov / 2)
+    assert_los_returns_the_field(
+        polar_sky, 800, 1200, y_fov, x_fov, 45.0, dec, rot, pad_mult=0.0, origin="center"
+    )
+
+
+@pytest.mark.parametrize("pole", [1, -1], ids=["north", "south"])
+@pytest.mark.parametrize(
+    "origin,x,y",
+    [
+        ("center", -2.0, 0.4),  # the sensor ends at 1.5, its padding at 3
+        ("center", 0.4, -1.5),  # the sensor ends at 1, its padding at 2
+        ("corner", -0.8, 1.2),  # the sensor starts at 0, its padding at -1.5
+        ("corner", 3.9, 1.2),  # the sensor ends at 3, its padding at 4.5
+    ],
+)
+def test_query_by_los_with_a_pole_in_the_padding(polar_sky, origin, x, y, pole):
+    dec, rot = aim_beside_pole(pole, x, y)
+    assert_los_returns_the_field(
+        polar_sky, 800, 1200, 2.0, 3.0, 200.0, dec, rot, pad_mult=0.5, origin=origin
+    )
+
+
+def test_field_bounds_hold_the_whole_field_and_little_more():
+    """The box searched must take in every point of the padded field, on all the sky."""
+    from sstrc7.query import _field_bounds
+
+    rng = np.random.default_rng(2)
+    for i in range(400):
+        height, width = (int(n) for n in rng.integers(100, 2000, 2))
+        y_fov, x_fov = rng.uniform(0.2, 10.0, 2)
+        pad = float(rng.choice([0.0, 0.5]))
+        origin = "corner" if i % 4 == 0 else "center"
+        ra, rot = rng.uniform(0.0, 360.0, 2)
+        dec = np.degrees(np.arcsin(rng.uniform(-1.0, 1.0)))
+        if i % 2:  # half of them within ten degrees of a pole
+            dec = np.sign(dec) * rng.uniform(80.0, 90.0)
+
+        low, high, wcs = _field_bounds(
+            height, width, y_fov / height, x_fov / width, ra, dec, rot, pad, origin
+        )
+
+        start_x, start_y = (-width / 2, -height / 2) if origin == "center" else (0.0, 0.0)
+        x, y = np.meshgrid(
+            start_x + np.linspace(1 - pad * width, width * (1 + pad) - 1, 41),
+            start_y + np.linspace(1 - pad * height, height * (1 + pad) - 1, 41),
+        )
+        point_ra, point_dec = wcs.wcs_pix2world(x.ravel(), y.ravel(), 0)
+        to_spare = point_dec.min() - low[1], high[1] - point_dec.max()
+        assert min(to_spare) >= 0.0, (ra, dec, rot)
+        # The points are a fortieth of the field apart, so they miss its extremes by less.
+        assert max(to_spare) < 0.05 * (1 + 2 * pad) * max(y_fov, x_fov), (ra, dec, rot)
+        if high[0] - low[0] < 360.0:
+            past_low = (point_ra - low[0]) % 360.0
+            assert past_low.max() <= (high[0] - low[0]) % 360.0, (ra, dec, rot)
+
+
 def test_query_by_los_empty_field_returns_empty_arrays(tmp_path):
     directory = write_catalog(tmp_path / "one", make_records([10.0], [80.0]))
     rows, cols, mag = Catalog(directory).query_by_los(64, 64, 1.0, 1.0, 200.0, -40.0)
