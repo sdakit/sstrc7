@@ -252,7 +252,8 @@ class Catalog:
             zone_index = self.index[zone_id]
             records = None
             for lo, hi in intervals:
-                first = max(int(lo / ZONE_WIDTH_DEG), 0)
+                # A bound a rounding error below 0 comes out of the modulo as 360.
+                first = min(int(lo / ZONE_WIDTH_DEG), N_RA_ZONES - 1)
                 last = min(int(hi / ZONE_WIDTH_DEG), N_RA_ZONES - 1)
                 start = int(zone_index[first, 0])
                 stop = int(zone_index[last, 0] + zone_index[last, 1])

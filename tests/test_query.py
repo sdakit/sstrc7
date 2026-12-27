@@ -73,6 +73,15 @@ def test_query_box_reversed_dec_bounds_are_accepted(synthetic_catalog):
     assert sorted_bytes(forward.records) == sorted_bytes(reverse.records)
 
 
+def test_query_box_starting_a_rounding_error_below_ra_zero(synthetic_catalog):
+    """Regression: -1e-16 % 360 is 360 itself, and there is no RA zone there."""
+    catalog = Catalog(synthetic_catalog)
+    got = catalog.query_box(-1e-16, 10.0, -5.0, 5.0)
+    want = catalog.query_box(0.0, 10.0, -5.0, 5.0)
+    assert len(want) > 0
+    assert sorted_bytes(got.records) == sorted_bytes(want.records)
+
+
 def test_query_box_on_empty_region_returns_empty(synthetic_catalog):
     catalog = Catalog(synthetic_catalog)
     field = catalog.query_box(10.0, 10.0, 10.0, 10.0)
