@@ -156,7 +156,8 @@ def polar_sky(tmp_path_factory):
     The stars are spread evenly in distance from the pole rather than over the
     sphere, so that the narrowest cones hold some too. Two rings, 2 arcsec
     inside and outside the edge of each of POLAR_CONES, show up a box that is
-    drawn a little too tight.
+    drawn a little too tight. One round each pole, less than a pixel wide, does
+    it for the fields that end at a pole.
     """
     rng = np.random.default_rng(88)
     n = 60_000
@@ -168,6 +169,10 @@ def polar_sky(tmp_path_factory):
                 ring_ra, ring_dec = ring(centre_ra, pole * centre_dec, radius + hair)
                 ra.append(ring_ra)
                 dec.append(ring_dec)
+    for pole in (1, -1):
+        ring_ra, ring_dec = ring(0.0, pole * 90.0, 4 * ARCSEC)
+        ra.append(ring_ra)
+        dec.append(ring_dec)
 
     records = make_records(np.concatenate(ra), np.concatenate(dec), seed=9)
     records["ra"] %= int(360 * MAS_PER_DEG)  # rounding can lift one to 360 itself
@@ -345,6 +350,51 @@ def test_query_by_los_keeps_stars_on_both_sides_of_ra_zero(tmp_path):
     assert len(rows) == len(ras)
 
 
+#: Fields to look for stars on the outermost pixels of: ra, dec, rot, pad_mult, origin.
+RIM_FIELDS = {
+    "on the equator": (100.0, 0.0, 0.0, 0.0, "center"),
+    "a quarter turn": (100.0, 0.0, 90.0, 0.0, "center"),
+    "upside down": (100.0, 0.0, 180.0, 0.0, "center"),
+    "at a slant": (100.0, 0.0, 30.0, 0.0, "center"),
+    "in the north": (200.0, 50.0, 0.0, 0.0, "center"),
+    "in the south": (200.0, -50.0, 0.0, 0.0, "center"),
+    "across RA zero": (0.0, 20.0, 0.0, 0.0, "center"),
+    "padded": (300.0, -20.0, 0.0, 0.25, "center"),
+    "boresight on the corner": (300.0, 20.0, 0.0, 0.0, "corner"),
+    "boresight on the corner, padded": (300.0, 20.0, 0.0, 0.25, "corner"),
+}
+
+
+@pytest.mark.parametrize("field", RIM_FIELDS.values(), ids=RIM_FIELDS)
+def test_query_by_los_returns_the_outermost_pixels(tmp_path, field):
+    """Regression: stars in the sensor's last row and column did not come back.
+
+    Positions run from 0 to the sensor's size, and the box searched stopped a
+    pixel short of that. Moving it up by a pixel is not enough: a caller that
+    rounds a position to the nearest pixel, as sdasim does, has stars of its
+    first row and column from -0.5 on. The stars here stand on that whole rim.
+    """
+    from sstrc7.query import _build_wcs
+
+    ra, dec, rot, pad_mult, origin = field
+    height, width, y_fov, x_fov = 80, 120, 2.0, 3.0
+    along_row = np.linspace(-0.45 - width * pad_mult, width * (1 + pad_mult) - 0.05, 41)
+    along_col = np.linspace(-0.45 - height * pad_mult, height * (1 + pad_mult) - 0.05, 41)
+    ends = np.ones(41)
+    rows = np.concatenate([along_col[0] * ends, along_col[-1] * ends, along_col, along_col])
+    cols = np.concatenate([along_row, along_row, along_row[0] * ends, along_row[-1] * ends])
+
+    boresight = (height / 2, width / 2) if origin == "center" else (0.0, 0.0)
+    wcs = _build_wcs(y_fov / height, x_fov / width, ra, dec, rot)
+    stars = wcs.wcs_pix2world(cols - boresight[1], rows - boresight[0], 0)
+    directory = write_catalog(tmp_path / "rim", make_records(*stars))
+
+    got, _, _ = Catalog(directory).query_by_los(
+        height, width, y_fov, x_fov, ra, dec, rot, pad_mult=pad_mult, origin=origin
+    )
+    assert len(got) == len(rows)
+
+
 # --- Fields near a pole ------------------------------------------------------
 
 #: Where a pole lies, in half widths and half heights from the boresight.
@@ -356,6 +406,8 @@ POLE_PLACES = {
     "lower right": (0.5, -0.5),
     "on an edge": (1.0, 0.5),
     "on a corner": (-1.0, 1.0),
+    "a third of a pixel outside the right edge": (1.0 + 1 / 1800, 0.5),
+    "a pixel outside the right edge": (1.0 + 1 / 600, 0.5),
     "just outside the right edge": (1.01, 0.5),
     "just outside the upper edge": (-0.5, 1.01),
     "just outside the left edge": (-1.01, -0.5),
@@ -378,9 +430,7 @@ def aim_beside_pole(pole, x, y):
 def assert_los_returns_the_field(sky, height, width, y_fov, x_fov, ra, dec, rot, pad_mult, origin):
     """Every star of the catalog that the projection puts on the padded field must come back.
 
-    A pixel is left off each side. The box is worked out in pixels that count
-    from 1 and the stars are placed in pixels that count from 0, so at two of
-    the edges it stops a pixel short, wherever on the sky the field is.
+    The field starts half a pixel below 0 here: see the test of the outermost pixels.
     """
     from sstrc7.query import _build_wcs
 
@@ -396,9 +446,9 @@ def assert_los_returns_the_field(sky, height, width, y_fov, x_fov, ra, dec, rot,
         all_rows, all_cols = all_rows + height / 2, all_cols + width / 2
 
     def on_field(rows, cols):
-        pad_y, pad_x = height * pad_mult - 1, width * pad_mult - 1
-        on = (rows >= -pad_y) & (rows <= height + pad_y)
-        on &= (cols >= -pad_x) & (cols <= width + pad_x)
+        pad_y, pad_x = height * pad_mult, width * pad_mult
+        on = (rows >= -0.5 - pad_y) & (rows <= height + pad_y)
+        on &= (cols >= -0.5 - pad_x) & (cols <= width + pad_x)
         rows, cols = rows[on], cols[on]
         return np.stack([rows, cols])[:, np.lexsort([cols, rows])]
 
@@ -462,8 +512,8 @@ def test_field_bounds_hold_the_whole_field_and_little_more():
 
         start_x, start_y = (-width / 2, -height / 2) if origin == "center" else (0.0, 0.0)
         x, y = np.meshgrid(
-            start_x + np.linspace(1 - pad * width, width * (1 + pad) - 1, 41),
-            start_y + np.linspace(1 - pad * height, height * (1 + pad) - 1, 41),
+            start_x + np.linspace(-0.5 - pad * width, width * (1 + pad), 41),
+            start_y + np.linspace(-0.5 - pad * height, height * (1 + pad), 41),
         )
         point_ra, point_dec = wcs.wcs_pix2world(x.ravel(), y.ravel(), 0)
         to_spare = point_dec.min() - low[1], high[1] - point_dec.max()

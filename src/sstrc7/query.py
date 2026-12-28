@@ -434,8 +434,11 @@ def _field_bounds(
     """
     w = _build_wcs(y_ifov, x_ifov, ra, dec, rot)
 
-    pad_y = height * pad_mult
-    pad_x = width * pad_mult
+    # A pixel to spare on every side. Positions run from 0 to the sensor's size,
+    # but a caller that rounds them to the nearest pixel has stars of its first
+    # row and column half a pixel further out.
+    pad_y = height * pad_mult + 1
+    pad_x = width * pad_mult + 1
     pixels = np.array(
         [
             [-pad_x, -pad_y],
@@ -457,7 +460,8 @@ def _field_bounds(
         centre[:, 0] -= width / 2.0
         centre[:, 1] -= height / 2.0
 
-    world = w.wcs_pix2world(pixels, 1)
+    # Pixels count from 0 here, as they do where query_by_los places the stars.
+    world = w.wcs_pix2world(pixels, 0)
     dec_min, dec_max = _outline_dec_range(world[:, 0], world[:, 1])
 
     # Look for a pole between the outline's own first and last pixels. They are
@@ -465,8 +469,8 @@ def _field_bounds(
     # start at minus half the sensor, and the padding counts too. A pole on the
     # far side of the sky projects to NaN, which no comparison lets in.
     first, last = pixels.min(axis=0), pixels.max(axis=0)
-    north = w.wcs_world2pix([[0, 89.99999]], 1)[0]
-    south = w.wcs_world2pix([[0, -89.99999]], 1)[0]
+    north = w.wcs_world2pix([[0, 89.99999]], 0)[0]
+    south = w.wcs_world2pix([[0, -89.99999]], 0)[0]
 
     if np.all((first < north) & (north < last)):
         return [0.0, dec_min], [360.0, 90.0], w
